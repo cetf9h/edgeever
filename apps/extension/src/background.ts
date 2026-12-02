@@ -1,4 +1,3 @@
-import { isFeishuDocument } from "./feishu-document-url";
 import { articlePlatform, substackPaywall } from "./article-platform";
 import { configurePlatformImageRequests, isPlatformImageUrl } from "./platform-image-requests";
 import {
@@ -10,7 +9,6 @@ import {
   listNotebooks,
   uploadMemoImage,
   type ExtensionSettings,
-  type SavedClip,
 } from "./extension";
 import {
   filenameForImage,
@@ -119,7 +117,7 @@ type CapturedPage = {
   markdown: string;
   plainText?: string;
   kind?: "page" | "selection" | "region";
-  platform?: "medium" | "substack" | "discourse";
+  platform?: "medium" | "substack";
   author?: string;
   publishedAt?: PublishedTime;
 };
@@ -230,12 +228,8 @@ const clipImageFeedback = (images: { embedded: number; total: number }) =>
   images.embedded < images.total ? t("platformImagesPartial")
     : images.total > 0 ? t("platformSavedWithImages") : t("savedToEdgeEver");
 
-const savedClip = (settings: ExtensionSettings, memoId: string | undefined, notebookId: string, tags = ["web-clip"]): SavedClip | undefined =>
-  memoId ? { memoId, notebookId, tags, instanceUrl: settings.instanceUrl } : undefined;
-
 const createMemo = async (settings: ExtensionSettings, page: CapturedPage, tabId: number | null, expectedUrl?: string) => {
   const contentMarkdown = toMarkdown(page);
-  const tags = page.platform ? ["web-clip", page.platform] : ["web-clip"];
   const notebookId = await notebookForClip(settings);
   if (expectedUrl && (tabId === null || (await chrome.tabs.get(tabId)).url !== expectedUrl)) {
     throw new Error(t("platformPageChanged"));
@@ -246,19 +240,17 @@ const createMemo = async (settings: ExtensionSettings, page: CapturedPage, tabId
       notebookId,
       title: page.title,
       contentMarkdown,
-      tags,
+      tags: page.platform ? ["web-clip",page.platform] : ["web-clip"],
     }),
   });
-  const images = await embedClipImages(settings, created.memo, contentMarkdown, page.url, tabId, null);
-  return { ...images, clip: savedClip(settings, created.memo?.id, notebookId, tags) };
+  return embedClipImages(settings, created.memo, contentMarkdown, page.url, tabId, null);
 };
 
 const createGithubRepoMemo = async (settings: ExtensionSettings, facts: GithubRepoFacts) => {
-  const notebookId = await notebookForClip(settings);
-  const created = await edgeEverRequest<{ memo: CreatedClipMemo }>(settings, "/api/v1/memos", {
+  await edgeEverRequest(settings, "/api/v1/memos", {
     method: "POST",
     body: JSON.stringify({
-      notebookId,
+      notebookId: await notebookForClip(settings),
       title: githubRepoNoteTitle(facts.owner, facts.name),
       contentMarkdown: githubRepoNoteMarkdown({
         canonicalUrl: facts.canonicalUrl,
@@ -278,7 +270,6 @@ const createGithubRepoMemo = async (settings: ExtensionSettings, facts: GithubRe
       tags: ["web-clip"],
     }),
   });
-  return savedClip(settings, created.memo?.id, notebookId);
 };
 
 const imageNoteClient = (settings: ExtensionSettings): ImageNoteClient => ({
@@ -348,11 +339,10 @@ const showFeedback = async (
   frameId: number | null,
   message: string,
   kind: "normal" | "success" | "error",
-  clip?: SavedClip,
 ) => {
   if (tabId) {
     try {
-      await injectImageHelper(tabId, frameId, { action: "toast", message, kind, clip, closeLabel: t("closeNotification"), regionLabel: t("clipNotifications") });
+      await injectImageHelper(tabId, frameId, { action: "toast", message, kind, closeLabel: t("closeNotification"), regionLabel: t("clipNotifications") });
       return;
     } catch {
       // Restricted pages cannot host the toast. The toolbar badge still reports the result.
@@ -399,9 +389,8 @@ const persistImage = async (
   context: { srcUrl: string; pageUrl: string; pageTitle: string; alt: string },
 ) => {
   try {
-    const notebookId = await notebookForClip(settings);
-    const { memoId } = await saveCapturedImageNote(imageNoteClient(settings), {
-      notebookId,
+    await saveCapturedImageNote(imageNoteClient(settings), {
+      notebookId: await notebookForClip(settings),
       title: noteTitleForImage(context.pageTitle, context.alt, t("imageNoteFallbackTitle")),
       alt: context.alt,
       filename: filenameForImage(context.srcUrl, image.mimeType),
@@ -415,7 +404,6 @@ const persistImage = async (
       keywordLabel: t("searchKeywordLabel"),
       altFallback: t("imageAltFallback"),
     });
-    return savedClip(settings, memoId, notebookId);
   } catch (error) {
     if (error instanceof Error && error.message === "no-notebook") {
       throw new ClipperError("noAvailableNotebooks");
@@ -472,12 +460,10 @@ const downloadImage = async (
 
 type CreatedClipMemo = { id?: string; revision?: number; contentHash?: string };
 
-const downloadPageImage = (tabId: number | null, frameId: number | null, pageUrl: string): PageImageDownload =>
+const downloadPageImage = (tabId: number | null, frameId: number | null): PageImageDownload =>
   async (image, { maxBytes, timeoutMs, signal }) => {
-    if (!isFeishuDocument(pageUrl)) {
-      const file = await downloadImage([image.url], { maxBytes, timeoutMs, signal });
-      if (!("error" in file)) return file;
-    }
+    const file = await downloadImage([image.url], { maxBytes, timeoutMs, signal });
+    if (!("error" in file)) return file;
     if (tabId === null || signal.aborted) return null;
     try {
       const [injection] = await chrome.scripting.executeScript({
@@ -516,7 +502,7 @@ const embedClipImages = async (
       markdown,
       created: { revision: memo.revision, contentHash: memo.contentHash },
       images,
-      download: downloadPageImage(tabId, frameId, pageUrl),
+      download: downloadPageImage(tabId, frameId),
     });
   } catch {
     // The note is already saved; reporting a failure here would invite a
@@ -660,14 +646,14 @@ const saveDownloadedImage = async (
   const settings = await ensureClipperReady();
   const downloaded = await downloadImage(pending.urls);
   if ("error" in downloaded) throw new Error(imageFailureMessage(downloaded.error));
-  const clip = await persistImage(settings, downloaded, {
+  await persistImage(settings, downloaded, {
     srcUrl: pending.srcUrl,
     pageUrl: pending.pageUrl,
     pageTitle: pending.pageTitle,
     alt,
   });
   await chrome.storage.session.remove(PENDING_IMAGE_SAVE_KEY);
-  await showFeedback(pending.tabId, pending.frameId, t("imageSaved"), "success", clip);
+  await showFeedback(pending.tabId, pending.frameId, t("imageSaved"), "success");
 };
 
 const saveImageFromMenu = async (
@@ -686,9 +672,9 @@ const saveImageFromMenu = async (
     const inlineImage = imageFromDataUrl(srcUrl);
     if (inlineImage && !("error" in inlineImage)) {
       const settings = await ensureClipperReady();
-      const clip = await persistImage(settings, inlineImage, { srcUrl, pageUrl, pageTitle, alt: "" });
+      await persistImage(settings, inlineImage, { srcUrl, pageUrl, pageTitle, alt: "" });
       await chrome.storage.session.remove(PENDING_IMAGE_SAVE_KEY);
-      await showFeedback(tabId, frameId, t("imageSaved"), "success", clip);
+      await showFeedback(tabId, frameId, t("imageSaved"), "success");
       return;
     }
     if (inlineImage && "error" in inlineImage) throw new Error(imageFailureMessage(inlineImage.error));
@@ -705,9 +691,9 @@ const saveImageFromMenu = async (
       const image = imageFromBase64(pageRead.base64, pageRead.mimeType, pageRead.byteSize);
       if ("error" in image) throw new Error(imageFailureMessage(image.error));
       const settings = await ensureClipperReady();
-      const clip = await persistImage(settings, image, { srcUrl, pageUrl, pageTitle, alt: pageRead.alt });
+      await persistImage(settings, image, { srcUrl, pageUrl, pageTitle, alt: pageRead.alt });
       await chrome.storage.session.remove(PENDING_IMAGE_SAVE_KEY);
-      await showFeedback(tabId, frameId, t("imageSaved"), "success", clip);
+      await showFeedback(tabId, frameId, t("imageSaved"), "success");
       return;
     }
     if (pageRead && !pageRead.ok && (pageRead.reason === "too-large" || pageRead.reason === "unsupported")) {
@@ -843,9 +829,8 @@ const saveTweetFromMenu = async (
       const stored = await readTweetImage(tabId, frameId, image.url, image.alt);
       if (stored) images.push(stored);
     }
-    const notebookId = await notebookForClip(settings);
-    const { memoId } = await saveCapturedTweetNote(imageNoteClient(settings), {
-      notebookId,
+    await saveCapturedTweetNote(imageNoteClient(settings), {
+      notebookId: await notebookForClip(settings),
       title: tweetNoteTitle({ ...tweet, fallback: t("tweetNoteFallbackTitle") }),
       displayName: tweet.displayName,
       handle: tweet.handle,
@@ -862,7 +847,7 @@ const saveTweetFromMenu = async (
       timeLabel: t("tweetTimeLabel"),
       altFallback: t("imageAltFallback"),
     });
-    await showFeedback(tabId, frameId, t("tweetSaved"), "success", savedClip(settings, memoId, notebookId));
+    await showFeedback(tabId, frameId, t("tweetSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, describeTweetError);
   }
@@ -965,9 +950,8 @@ const saveXhsFromMenu = async (
       const stored = await readTweetImage(tabId, frameId, url, alt);
       if (stored) images.push(stored);
     }
-    const notebookId = await notebookForClip(settings);
-    const { memoId } = await saveCapturedXhsNote(imageNoteClient(settings), {
-      notebookId,
+    await saveCapturedXhsNote(imageNoteClient(settings), {
+      notebookId: await notebookForClip(settings),
       title: xhsNoteTitle({ ...note, fallback: t("xhsNoteFallbackTitle") }),
       nickname: note.nickname,
       noteTitle: note.title,
@@ -983,7 +967,7 @@ const saveXhsFromMenu = async (
       locationLabel: t("xhsLocationLabel"),
       altFallback: t("imageAltFallback"),
     });
-    await showFeedback(tabId, frameId, t("xhsSaved"), "success", savedClip(settings, memoId, notebookId));
+    await showFeedback(tabId, frameId, t("xhsSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, describeXhsError);
   }
@@ -1067,10 +1051,9 @@ const saveLocatedZhihu = async (
     const stored = await readTweetImage(tabId, frameId, image.url, image.alt || note.title || t("imageAltFallback"));
     if (stored) images.push({ ...stored, sourceUrl: image.url });
   }
-  const notebookId = await notebookForClip(settings);
-  const { memoId } = await saveCapturedZhihuNote(imageNoteClient(settings), {
+  await saveCapturedZhihuNote(imageNoteClient(settings), {
     kind: note.kind,
-    notebookId,
+    notebookId: await notebookForClip(settings),
     title: zhihuNoteTitle({
       title: note.title,
       author: note.author,
@@ -1093,7 +1076,6 @@ const saveLocatedZhihu = async (
     answerLabel: t("zhihuAnswerLabel"),
     articleBodyLabel: t("zhihuArticleBodyLabel"),
   });
-  return savedClip(settings, memoId, notebookId);
 };
 
 const saveZhihuFromMenu = async (
@@ -1129,8 +1111,8 @@ const saveZhihuFromMenu = async (
     }
     if (!located.ok) throw new Error(t("zhihuNotFound"));
     await showFeedback(tabId, frameId, t("savingZhihu"), "normal");
-    const clip = await saveLocatedZhihu(settings, tabId, frameId, located);
-    await showFeedback(tabId, frameId, t("zhihuSaved"), "success", clip);
+    await saveLocatedZhihu(settings, tabId, frameId, located);
+    await showFeedback(tabId, frameId, t("zhihuSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, describeZhihuError);
   }
@@ -1191,9 +1173,8 @@ const saveRedditFromMenu = async (
       const stored = await readTweetImage(tabId, frameId, image.url, image.alt || post.title);
       if (stored) images.push({ ...stored, url: image.url });
     }
-    const notebookId = await notebookForClip(settings);
-    const { memoId } = await saveCapturedRedditPost(imageNoteClient(settings), post, {
-      notebookId,
+    await saveCapturedRedditPost(imageNoteClient(settings), post, {
+      notebookId: await notebookForClip(settings),
       sourceLabel: t("sourceLabel"),
       capturedAtLabel: t("capturedAtLabel"),
       timeLabel: t("tweetTimeLabel"),
@@ -1203,7 +1184,7 @@ const saveRedditFromMenu = async (
       capturedAt: clipDateTimeText(new Date().toISOString()),
       images,
     });
-    await showFeedback(tabId, frameId, t("redditSaved"), "success", savedClip(settings, memoId, notebookId));
+    await showFeedback(tabId, frameId, t("redditSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, (failure) => {
       if (failure instanceof Error && failure.message === t("redditNotFound")) return failure.message;
@@ -1302,8 +1283,8 @@ const saveGithubRepoFromMenu = async (
       return;
     }
     await showFeedback(tabId, frameId, t("savingGithubRepo"), "normal");
-    const clip = await createGithubRepoMemo(settings, facts);
-    await showFeedback(tabId, frameId, t("githubRepoSaved"), "success", clip);
+    await createGithubRepoMemo(settings, facts);
+    await showFeedback(tabId, frameId, t("githubRepoSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, describeGithubError);
   }
@@ -1406,7 +1387,7 @@ const performPlatformSave = async (tabId: number, pageUrl: string, selectionFirs
   });
   const images = await embedClipImages(settings, created.memo, contentMarkdown, target.url, tabId, 0);
   const message = clipImageFeedback(images);
-  return { ok: true, clip: savedClip(settings, created.memo?.id, notebookId, clip?.tags), message: clip?.completeness === "no-shownotes" ? `${message} ${t("platformNoShowNotes")}` : message };
+  return { ok: true, message: clip?.completeness === "no-shownotes" ? `${message} ${t("platformNoShowNotes")}` : message };
 };
 
 const savePlatformFromMenu = async (info: { pageUrl?: string; frameId?: number }, tab?: { id?: number; url?: string }) => {
@@ -1432,7 +1413,7 @@ const savePlatformFromMenu = async (info: { pageUrl?: string; frameId?: number }
     }
     await showFeedback(tabId, 0, t("savingPlatformClip"), "normal");
     const result = await enqueueClip(() => performPlatformSave(tabId, pageUrl, false, selectedUrl));
-    await showFeedback(tabId, 0, result.message, "success", result.clip);
+    await showFeedback(tabId, 0, result.message, "success");
   } catch (error) {
     await reportClipFailure(tabId, 0, error, describePlatformError);
   }
@@ -1444,18 +1425,18 @@ const isCapturedPage = (value: unknown): value is CapturedPage => {
   return typeof record.title === "string"
     && typeof record.url === "string"
     && typeof record.markdown === "string"
-    && (record.platform === undefined || record.platform === "medium" || record.platform === "substack" || record.platform === "discourse")
+    && (record.platform === undefined || record.platform === "medium" || record.platform === "substack")
     && (record.author === undefined || typeof record.author === "string")
     && (record.publishedAt === undefined || (!!record.publishedAt && typeof record.publishedAt.value === "string" && ["datetime","date","relative"].includes(record.publishedAt.precision)));
 };
 
-const readCapturedPage = async (tabId: number, frameId: number | null, mode: "page" | "selection", selectionText?: string, pageUrl = "") => {
+const readCapturedPage = async (tabId: number, frameId: number | null, mode: "page" | "selection", selectionText?: string) => {
   const requestId = crypto.randomUUID();
   const result = await new Promise<unknown>((resolve, reject) => {
     const timeout = setTimeout(() => {
       if (pendingCapture?.requestId === requestId) pendingCapture = null;
       reject(new Error(t("captureTimeout")));
-    }, isFeishuDocument(pageUrl) ? 60_000 : 15_000);
+    }, 15_000);
     pendingCapture = { requestId, resolve: (page) => {
       clearTimeout(timeout);
       resolve(page);
@@ -1552,7 +1533,7 @@ const saveSelectionFromMenu = async (
       }),
     });
     const images=await embedClipImages(settings, created.memo, contentMarkdown, sourceUrl, tabId, frameId);
-    await showFeedback(tabId, frameId, images.total ? clipImageFeedback(images) : t("selectionSaved"), "success", savedClip(settings, created.memo?.id, notebookId));
+    await showFeedback(tabId, frameId, images.total ? clipImageFeedback(images) : t("selectionSaved"), "success");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, describeSelectionError);
   }
@@ -1641,9 +1622,8 @@ const performVideoSave = async (
   if (read.capture.cues.length > 0) {
     attempt = await postVideoOutline(settings, videoOutlineRequestBody(read.capture));
   }
-  const notebookId = await notebookForClip(settings);
   const saved = await persistVideoNote({
-    notebookId,
+    notebookId: await notebookForClip(settings),
     capture: read.capture,
     labels: videoLabels(),
     capturedOn: capturedOnDate(),
@@ -1654,7 +1634,7 @@ const performVideoSave = async (
     }),
     createWithImage: (body) => imageNoteClient(settings).createWithImage(body),
   });
-  return { created: true, message: videoToastMessage(saved.toast), clip: savedClip(settings, saved.memoId, notebookId) };
+  return { created: true, message: videoToastMessage(saved.toast) };
 };
 
 const saveVideoFromMenu = async (
@@ -1669,7 +1649,7 @@ const saveVideoFromMenu = async (
     if (!tabId) throw new Error(t("videoNotRead"));
     await showFeedback(tabId, frameId, t("savingVideoNote"), "normal");
     const result = await performVideoSave(settings, tabId, frameId, pageUrl);
-    await showFeedback(tabId, frameId, result.message, result.created ? "success" : "error", result.clip);
+    await showFeedback(tabId, frameId, result.message, result.created ? "success" : "error");
   } catch (error) {
     await reportClipFailure(tabId, frameId, error, (failure) =>
       failure instanceof Error && failure.message === t("videoNotRead")
@@ -1852,13 +1832,7 @@ const currentPageCaptureRoute = (pageUrl: string) => {
   return { kind:/^https?:\/\//i.test(pageUrl) ? 'page' : 'unavailable' };
 };
 
-chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip; page?: unknown; requestId?: string; result?: unknown }, _sender: { id?: string; tab?: { id?: number }; frameId?: number; url?: string }, sendResponse: (response: unknown) => void) => {
-  if (message.type === "organizeClip" && _sender.id === chrome.runtime.id && message.clip) {
-    const fragment = encodeURIComponent(JSON.stringify(message.clip));
-    void chrome.windows.create({ url: chrome.runtime.getURL(`popup.html#${fragment}`), type: "popup", width: 400, height: 420 })
-      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
-    return true;
-  }
+chrome.runtime.onMessage.addListener((message: { type?: string; page?: unknown; requestId?: string; result?: unknown }, _sender: { id?: string; tab?: { id?: number }; frameId?: number; url?: string }, sendResponse: (response: unknown) => void) => {
   if (message.type === "startRegionClip") {
     void (async () => {
       try {
@@ -1884,7 +1858,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip
         const settings = await ensureClipperReady();
         const images = await enqueueClip(() => createMemo(settings, page, tabId, page.url));
         const feedback = clipImageFeedback(images);
-        await showFeedback(tabId, 0, feedback, "success", images.clip);
+        await showFeedback(tabId, 0, feedback, "success");
         sendResponse({ ok: true, message: feedback });
       } catch (error) {
         const message = error instanceof Error ? error.message : "";
@@ -2117,7 +2091,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip
               if (page.url !== pageUrl) throw new Error(t("platformPageChanged"));
               if (page.kind !== "selection" || !page.markdown.trim()) {sendResponse({ok:false,message:emptyMessage});return;}
               const images=await createMemo(settings, page, tabId, pageUrl);
-              sendResponse({ ok: true, message: clipImageFeedback(images), clip: images.clip });
+              sendResponse({ok:true,message:clipImageFeedback(images)});
             } catch (error) {
               sendResponse({ok:false,message:describePlatformError(error)});
             }
@@ -2133,7 +2107,7 @@ chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip
           }
           if (route.kind === 'video') {
             const result = await performVideoSave(settings, tabId, null, pageUrl);
-            sendResponse(result.created ? { ok: true, message: result.message, clip: result.clip } : { ok: false, message: result.message });
+            sendResponse(result.created ? { ok: true, message: result.message } : { ok: false, message: result.message });
             return;
           }
 
@@ -2145,8 +2119,8 @@ chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip
               // The repository card is unavailable. Save the page as an article.
             }
             if (facts) {
-              const clip = await createGithubRepoMemo(settings, facts);
-              sendResponse({ ok: true, clip });
+              await createGithubRepoMemo(settings, facts);
+              sendResponse({ ok: true });
               return;
             }
           }
@@ -2154,15 +2128,15 @@ chrome.runtime.onMessage.addListener((message: { type?: string; clip?: SavedClip
           if (route.kind === 'zhihu') {
             const located = await readZhihuLocate(tabId, null);
             if (!located.ok) throw new Error(t("zhihuNotFound"));
-            const clip = await saveLocatedZhihu(settings, tabId, null, located);
-            sendResponse({ ok: true, clip });
+            await saveLocatedZhihu(settings, tabId, null, located);
+            sendResponse({ ok: true });
             return;
           }
 
-          const page = await readCapturedPage(tabId, null, "page", selectionText, pageUrl);
+          const page = await readCapturedPage(tabId, null, "page", selectionText);
           if (page.url !== pageUrl) throw new Error(t("platformPageChanged"));
           const images = await createMemo(settings, page, tabId, pageUrl);
-          sendResponse({ ok: true, message: clipImageFeedback(images), clip: images.clip });
+          sendResponse({ ok: true, message: clipImageFeedback(images) });
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : "";

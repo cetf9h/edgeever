@@ -1203,10 +1203,6 @@ export const fr = {
     }
   },
   notebookTree: {
-    copyId: "Copier l’identifiant du carnet",
-    copyIdAfterSync: "Synchronisez pour copier l’identifiant du carnet",
-    idCopied: "Identifiant du carnet copié : {{id}}",
-    idCopyFailed: "Impossible de copier l’identifiant du carnet.",
     dragNotebook: "Déplacer le carnet « {{name}} »",
     expandCollapse: "Développer/réduire",
     collapse: "Réduire {{name}}",
@@ -1590,8 +1586,6 @@ export const fr = {
       version: "Version",
       source: "Source",
       installedAt: "Installé le",
-      author: "Auteur",
-      category: "Catégorie",
       networkHosts: "Sites web déclarés (métadonnées héritées)"
     },
     updates: {
@@ -1613,7 +1607,6 @@ export const fr = {
     panel: "Panneau du plugin",
     panelDescription: "Cette interface est fournie par un plugin de confiance activé.",
     sources: {
-      official: "Officiel",
       verified: "Vérifié",
       community: "Communauté",
       github: "Sideload GitHub",
@@ -1638,14 +1631,7 @@ export const fr = {
       precheck: "Vérification préalable",
       precheckRunning: "Vérification préalable en cours…",
       precheckPassed: "Vérification préalable réussie. Ajoutez plugins/{{id}}.json dans le dépôt communautaire, en utilisant cette même URL de dépôt et cet identifiant de plugin.",
-      openSubmission: "Ouvrir les instructions de soumission",
-      searchPlaceholder: "Rechercher des extensions…",
-      installedOnly: "Installées uniquement",
-      count: "{{count}} extensions affichées",
-      noMatches: "Aucune extension correspondante.",
-      installed: "Installée",
-      official: "Officiel",
-      installFromUrl: "Installer via URL",
+      openSubmission: "Ouvrir les instructions de soumission"
     },
     toolbar: {
       open: "Plugins",

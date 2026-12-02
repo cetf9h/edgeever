@@ -252,7 +252,7 @@ export const persistVideoNote = async (input: {
     title: string;
     contentMarkdown: string;
     tags: string[];
-  }) => Promise<{ memo: { id: string } }>;
+  }) => Promise<unknown>;
   createWithImage?: (body: {
     notebookId: string;
     title: string;
@@ -261,7 +261,7 @@ export const persistVideoNote = async (input: {
     filename: string;
     mimeType: string;
     bytes: Uint8Array;
-  }) => Promise<{ memoId: string }>;
+  }) => Promise<unknown>;
 }) => {
   const withCover = Boolean(input.capture.thumbnail && input.createWithImage);
   const noteFields = (title: string, contentMarkdown: string) => ({
@@ -279,13 +279,13 @@ export const persistVideoNote = async (input: {
   });
   if (withCover && input.capture.thumbnail && input.createWithImage) {
     try {
-      const created = await input.createWithImage({
+      await input.createWithImage({
         ...noteFields(note.title, note.markdown),
         filename: filenameForCover(input.capture.thumbnail.mimeType),
         mimeType: input.capture.thumbnail.mimeType,
         bytes: input.capture.thumbnail.bytes,
       });
-      return { ...note, memoId: created.memoId };
+      return note;
     } catch {
       // A missing write:resources scope or a bad image still leaves the note.
     }
@@ -299,6 +299,6 @@ export const persistVideoNote = async (input: {
       cover: "none",
     })
     : note;
-  const created = await input.createMemo(noteFields(plainNote.title, plainNote.markdown));
-  return { ...plainNote, memoId: created.memo.id };
+  await input.createMemo(noteFields(plainNote.title, plainNote.markdown));
+  return plainNote;
 };

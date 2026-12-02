@@ -9,8 +9,6 @@ export type NoteCreateKind = DiagramKind | "infographic" | "table" | "poster" | 
 
 export type Notebook = {
   id: string;
-  /** Set by local notebook lists while creation is awaiting server acknowledgement. */
-  pendingCreation?: boolean;
   parentId: string | null;
   name: string;
   slug: string | null;
